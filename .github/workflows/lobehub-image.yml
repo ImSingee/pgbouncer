@@ -2,8 +2,8 @@ name: LobeHub image
 
 # Builds lobehub/Dockerfile (lobehub/README.md) for linux/amd64 and
 # linux/arm64 and pushes it to ghcr.io/imsingee/pgbouncer, tagged with the
-# commit SHA and the fork's version. It deploys nothing: argocd-apps pins the
-# digest from the summary by hand.
+# commit SHA and the fork's version. It deploys nothing: pin the digest from
+# the summary where the image is used.
 on:
   push:
     branches:
