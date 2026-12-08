@@ -71,13 +71,18 @@ jobs:
 
       # The pushed image, on both platforms: it runs, and the binary no longer
       # names session_authorization (it appeared only in the tracked list).
+      # Each platform's own manifest digest: Docker's classic image store
+      # refuses --platform with an index digest ("cannot overwrite digest").
       - name: Verify
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           for platform in linux/amd64 linux/arm64; do
-            echo "== $platform"
-            docker run --rm --platform "$platform" --entrypoint sh "$IMAGE@$DIGEST" -c '
+            manifest=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" |
+              jq -er --arg os "${platform%/*}" --arg arch "${platform#*/}" \
+                '.manifests[] | select(.platform.os == $os and .platform.architecture == $arch) | .digest')
+            echo "== $platform $manifest"
+            docker run --rm --platform "$platform" --entrypoint sh "$IMAGE@$manifest" -c '
               set -e
               /usr/bin/pgbouncer -V
               id
