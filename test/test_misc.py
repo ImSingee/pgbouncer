@@ -1130,12 +1130,14 @@ async def test_unreported_param_startup(bouncer):
 async def test_session_authorization_tracked(bouncer):
     """Test that SET SESSION AUTHORIZATION does not leak to other clients.
 
-    session_authorization is in the static list of tracked parameters. A
-    superuser client that changes it in transaction mode should get it
-    re-applied on every transaction, and other clients sharing the same server
-    connection should get it reset to the login user.
+    Fork: session_authorization is no longer in the static list of
+    tracked parameters (src/varcache.c), so this tracks it through
+    track_extra_parameters. A superuser client that changes it in transaction
+    mode should get it re-applied on every transaction, and other clients
+    sharing the same server connection should get it reset to the login user.
     """
     bouncer.write_ini("default_pool_size = 1")
+    bouncer.write_ini("track_extra_parameters = session_authorization")
     await bouncer.restart()
     bouncer.admin("set pool_mode=transaction")
     bouncer.admin("set verbose=2")
@@ -1171,3 +1173,34 @@ async def test_session_authorization_tracked(bouncer):
         cur1.execute("RESET SESSION AUTHORIZATION")
         assert cur1.execute("SHOW session_authorization").fetchone()[0] == "pswcheck"
         assert cur2.execute("SHOW session_authorization").fetchone()[0] == "pswcheck"
+
+
+def test_forced_user_change_keeps_logged_in_clients(bouncer):
+    """A client logged in before a RELOAD that changes its database's user
+    keeps working.
+
+    Fork (lobehub/README.md). The pool's server connections log in as the new
+    user after the RELOAD, but the client still holds the
+    session_authorization it got from the old user's welcome message. With session_authorization tracked,
+    its next transaction sent SET session_authorization='<old user>', which a
+    non-superuser may not do, and the client was disconnected with "invalid
+    server parameter".
+    """
+    bouncer.admin("set verbose=2")
+
+    with bouncer.cur(dbname="p1") as cur:
+        assert cur.execute("SELECT current_user").fetchone()[0] == "bouncer"
+
+        with bouncer.ini_path.open() as f:
+            ini = f.read()
+        changed = re.sub(
+            r"^(p1 = .*user=)bouncer$", r"\1someuser", ini, count=1, flags=re.MULTILINE
+        )
+        assert changed != ini
+        with bouncer.ini_path.open("w") as f:
+            f.write(changed)
+        bouncer.admin("reload")
+
+        with bouncer.log_contains(r"varcache_apply failed", times=0):
+            assert cur.execute("SELECT current_user").fetchone()[0] == "someuser"
+            assert cur.execute("SELECT 1").fetchone()[0] == 1

@@ -105,7 +105,17 @@ void init_var_lookup(const char *cf_track_extra_parameters)
 		"IntervalStyle",
 		"search_path",
 		"scram_iterations",
-		"session_authorization",
+		/*
+		 * Fork: session_authorization is not tracked. A client inherits
+		 * it from the pool's first server connection at login
+		 * (varcache_fill_unset), so after a RELOAD that changes the
+		 * database's forced user every client logged in before it gets
+		 * SET session_authorization='<old user>' on its next server, which
+		 * fails for a non-superuser and drops the client. Without
+		 * superuser clients nobody can change it, so there is nothing to
+		 * track. track_extra_parameters = session_authorization tracks it
+		 * again (lobehub/README.md).
+		 */
 		NULL
 	};
 	int idx = 0;

@@ -1,0 +1,103 @@
+name: LobeHub image
+
+# Builds lobehub/Dockerfile (lobehub/README.md) for linux/amd64 and
+# linux/arm64 and pushes it to ghcr.io/imsingee/pgbouncer, tagged with the
+# commit SHA and the fork's version. It deploys nothing: argocd-apps pins the
+# digest from the summary by hand.
+on:
+  push:
+    branches:
+      - lobehub/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: lobehub-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/imsingee/pgbouncer
+  # The fork's version: upstream's tag, then a counter for the fork's own
+  # changes on it.
+  VERSION: v1.26.1-lobehub.1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # arm64 runs under emulation: for running the image on Apple silicon
+      # (kind); production is amd64.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No provenance or SBOM: one image manifest per platform.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: lobehub/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.description=PgBouncer 1.26.1 without session_authorization in its tracked parameters
+
+      # The pushed image, on both platforms: it runs, and the binary no longer
+      # names session_authorization (it appeared only in the tracked list).
+      - name: Verify
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            echo "== $platform"
+            docker run --rm --platform "$platform" --entrypoint sh "$IMAGE@$DIGEST" -c '
+              set -e
+              /usr/bin/pgbouncer -V
+              id
+              test -s /etc/ssl/certs/ca-certificates.crt
+              psql --version
+              if grep -q session_authorization /usr/bin/pgbouncer; then
+                echo "session_authorization is still in the binary" >&2
+                exit 1
+              fi'
+          done
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo '### Pushed'
+            echo "\`$IMAGE:$GITHUB_SHA\`, \`$IMAGE:$VERSION\`"
+            echo
+            echo "Digest: \`$DIGEST\`"
+            echo
+            echo "Pin it: \`$IMAGE:$VERSION@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
